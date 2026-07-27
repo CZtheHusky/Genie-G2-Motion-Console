@@ -1,0 +1,33 @@
+[project]
+name = "robot-motion-console"
+version = "0.1.0"
+description = "Browser-based motion console for the AgiBot Genie G2 robot"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "caozhe" },
+]
+dependencies = [
+    "fastapi>=0.110.0",
+    "numpy>=1.24",
+    "pillow>=10.2.0",
+    "pydantic>=2.0",
+    "uvicorn>=0.29.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx>=0.27",
+]
+
+[project.scripts]
+g2-motion-control-ui = "g2_motion_control_ui.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          version: "0.11.30"
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install locked dependencies
+        run: uv sync --extra dev --locked
+
+      - name: Run tests
+        run: uv run python -m unittest -q tests/test_motion_control_ui.py
+
+      - name: Check installer syntax
+        run: bash -n tools/install_g2_motion_control_ui_service.sh
+
+      - name: Build distributions
+        run: uv build
+
+      - name: Start mock service
+        shell: bash
+        run: |
+          token_file="${RUNNER_TEMP}/robot-motion-console-token"
+          curl_config="${RUNNER_TEMP}/curl-auth.conf"
+          token="$(uv run python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          printf '%s\n' "${token}" >"${token_file}"
+          printf 'header = "X-Auth-Token: %s"\n' "${token}" >"${curl_config}"
+          chmod 0600 "${token_file}" "${curl_config}"
+
+          uv run g2-motion-control-ui \
+            --mock \
+            --enable-motion \
+            --host 127.0.0.1 \
+            --port 18765 \
+            --auth-token-file "${token_file}" &
+          server_pid=$!
+          trap 'kill "${server_pid}" 2>/dev/null || true' EXIT
+
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18765/api/auth/status >"${RUNNER_TEMP}/auth-status.json"; then
+              break
+            fi
+            sleep 0.2
+          done
+
+          uv run python -c 'import json, os; payload = json.load(open(os.environ["RUNNER_TEMP"] + "/auth-status.json")); assert payload == {"auth_required": True, "authenticated": False}'
+          test "$(curl -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18765/api/status?sections=base,gripper')" = "401"
+          curl -fsS --config "${curl_config}" \
+            'http://127.0.0.1:18765/api/status?sections=base,gripper' \
+            >"${RUNNER_TEMP}/status.json"
+          curl -fsS --config "${curl_config}" \
+            -H 'Content-Type: application/json' \
+            -d '{"arm":"left","opening_percent":65,"confirm_motion":true,"wait_for_completion":true,"completion_mode":"target_or_stable","completion_timeout_s":2}' \
+            http://127.0.0.1:18765/api/gripper \
+            >"${RUNNER_TEMP}/gripper.json"
+          uv run python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          output = Path(os.environ["RUNNER_TEMP"])
+          status = json.loads((output / "status.json").read_text())
+          capability = status["gripper_control"]["completion_confirmation"]
+          assert capability["schema_version"] == 1
+          assert {"target", "target_or_stable"} <= set(capability["modes"])
+
+          gripper = json.loads((output / "gripper.json").read_text())
+          assert gripper["executed"] is True
+          assert gripper["opening_percent"] == 65.0
+          assert gripper["completion"]["confirmed"] is True
+          assert gripper["completion"]["status"] == "succeeded"
+          assert gripper["completion"]["reason"] == "target_reached"
+          PY
+          server_args="$(ps -p "${server_pid}" -o args=)"
+          case "${server_args}" in
+            *"${token}"*) exit 1 ;;
+          esac
+          kill "${server_pid}"
+          wait "${server_pid}" || true
+          trap - EXIT
