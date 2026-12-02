@@ -144,6 +144,7 @@ systemctl status --no-pager robot-motion-console.service
 
 ## 文档
 
+- [运动控制台图解教程](docs/MOTION_CONTROL_UI_TUTORIAL.md)
 - [详细使用说明](docs/MOTION_CONTROL_UI.md)
 - [模块说明](src/g2_motion_control_ui/README.md)
 
